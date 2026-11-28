@@ -2576,7 +2576,7 @@ def _copy_native_dependencies(prefix):
 
     site_packages = Path(sysconfig.get_path('purelib', 'venv',
                         vars={'base': str(prefix), 'platbase': str(prefix)}))
-    for name in ('psutil', 'pywin32') if sys.platform == 'win32' else ('psutil',):
+    for name in ('psutil', 'tzdata', *(('pywin32',) if sys.platform == 'win32' else ())):
         dependency = distribution(name)
         for entry in dependency.files:
             source = Path(dependency.locate_file(entry))
