@@ -153,7 +153,7 @@ def _source(source):
 def _dependency_pins(dependencies):
     """Pin the dependencies of the already installed invoking distribution.
 
-    The public runtime has only psutil and platform-qualified pywin32. A new
+    The public runtime has only psutil, tzdata and platform-qualified pywin32. A new
     requirement must already be installed before it can form an immutable
     offline-reviewable plan; pip never silently resolves a different version.
     """

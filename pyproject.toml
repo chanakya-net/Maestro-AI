@@ -24,8 +24,9 @@ classifiers = [
 dependencies = [
     "psutil>=7",
     "pywin32>=308; sys_platform == 'win32'",
-    # zoneinfo has no system tz database on Windows; provider quota resets name zones.
-    "tzdata>=2024.1; sys_platform == 'win32'",
+    # Provider quota resets name zones. Windows has no system tz database, and some
+    # Linux releases ship legacy names such as Asia/Calcutta separately.
+    "tzdata>=2024.1",
 ]
 
 [project.urls]
