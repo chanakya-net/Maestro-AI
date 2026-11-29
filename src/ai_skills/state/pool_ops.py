@@ -48,6 +48,7 @@ from ai_skills.state.concurrency import (
     scope_comparison_prefix,
     utc_stamp,
 )
+from ai_skills.state.gate_ops import gate_block_from_report, record_gate_block
 
 def quarantine_artifacts(issue_dir: str, paths: list[str], label: str) -> str | None:
     """Move stale terminal artifacts (report.json / done / sub-state) aside so a
@@ -321,6 +322,13 @@ def finalize_issue(args: argparse.Namespace) -> int:
         entry["blocking_reasons"] = unique(entry.get("blocking_reasons", []) + report_blocking_reasons)
         deps = entry.get("deps", []) or []
         completed = completed_issue_numbers(state)
+        gate = gate_block_from_report(report)
+        if gate is not None and record_gate_block(state, str(args.issue), gate, args.report_file) != "blocked":
+            # The candidate and resume state stay in place; the pool re-dispatches the coordinator.
+            save_json(args.state_file, state)
+            if not getattr(args, "quiet", False):
+                print("pending")
+            return 0
         reasons = entry.get("blocking_reasons", [])
         stale_base_requeue_attempts = entry.get("stale_base_requeue_attempts", 0)
         if not isinstance(stale_base_requeue_attempts, int) or stale_base_requeue_attempts < 0:

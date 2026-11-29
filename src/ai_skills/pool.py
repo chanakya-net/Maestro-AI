@@ -546,8 +546,19 @@ class PoolSupervisor:
         else:
             state_policy.finalize_issue(args)
         self.active.pop(str(issue),None)
-        outcome=self.read()['issue_registry'][str(issue)]['status']
+        entry=self.read()['issue_registry'][str(issue)]
+        outcome=entry['status']
         self.emit('sub-coord-complete',issue=issue,outcome=outcome,report_file=str(report_file))
+        block=entry.get('gate_block')
+        # A later report at the same path (a completed resume) must not replay the old decision.
+        if isinstance(block,dict) and state_policy.gate_block_from_report(state_policy.load_report(str(report_file))) is not None:
+            fields={'issue':issue,'action':block.get('last_action'),'units':len(block.get('failing_units',[])),
+                'candidate':block.get('candidate_sha')}
+            if block.get('last_action')=='wait-owner':
+                fields['waiting_for']=','.join(str(item) for item in block.get('added_deps',[]))
+            if block.get('last_action')=='blocked':
+                fields['resume']=f'ai-skills state resume-gate-block --state-file {self.config.state_file} --issue {issue}'
+            self.emit('gate-block',**fields)
         if outcome == 'merge_recovery':
             self.launch_merge_recovery(issue)
         else:

@@ -950,6 +950,7 @@ def write_issue_report(
     verification_file: Path | str | None = None,
     token_usage_file: Path | str | None = None,
     evidence_file: Path | str | None = None,
+    gate_failure_file: Path | str | None = None,
     commit_sha: str = "",
     feature_branch: str = "",
     repo_root: Path | str | None = None,
@@ -1072,6 +1073,11 @@ def write_issue_report(
         ev = load_json(Path(evidence_file))
         if isinstance(ev, dict):
             report["evidence"] = ev
+    if gate_failure_file:
+        gate = load_json(Path(gate_failure_file))
+        if not isinstance(gate, dict):
+            raise IssueError(f"gate failure file must be a JSON object: {gate_failure_file}")
+        report["gate_failure"] = gate
 
     reason = artifacts.terminal_report_reason("sub-coord", report)
     if reason:
@@ -1182,6 +1188,8 @@ def _build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--verification-file", default="")
     rep.add_argument("--token-usage-file", default="")
     rep.add_argument("--evidence-file", default="")
+    rep.add_argument("--gate-failure-file", default="",
+        help="Baseline evidence for a pre-existing-gate-failure block; required with that blocking reason.")
     rep.add_argument("--commit-sha", default="")
     rep.add_argument("--feature-branch", default="")
     rep.add_argument("--repo-root", default="")
@@ -1274,6 +1282,7 @@ def main(argv: list[str] | None = None) -> int:
                 verification_file=args.verification_file or None,
                 token_usage_file=args.token_usage_file or None,
                 evidence_file=args.evidence_file or None,
+                gate_failure_file=args.gate_failure_file or None,
                 commit_sha=args.commit_sha,
                 feature_branch=args.feature_branch,
                 repo_root=args.repo_root or None, head_sha=args.head_sha,

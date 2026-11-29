@@ -219,8 +219,11 @@ def test_orchestrator_issue_status_and_subcoordinator_outcome_names_stay_distinc
 @pytest.mark.parametrize('name',['sub-coordinator-prompt.md','coordinator-rules.md'])
 def test_compaction_rules_keep_gate_attribution_and_merge_trigger(name):
     text=resource(name)
-    assert 'Out-of-Scope Gate Rule' in text
-    assert 'out-of-scope-gate-failure' in text
+    assert 'Gate Baseline Rule' in text
+    assert 'pre-existing-gate-failure' in text
+    assert 'out-of-scope-gate-failure' not in text
+    assert '--gate-failure-file' in text
+    assert 'Gate Resume Mode' in text
     assert 'STATUS|type=gate-attribution' in text
     assert 'fail closed' in text.lower()
     assert 'review skip' in text
@@ -472,6 +475,16 @@ def test_verification_runs_once_on_the_handoff_commit():
     assert 'rerun the exact required command **once**' in order
     assert 'An isolated pass never satisfies the required check itself' in order
     assert 'Do not run the check a third time' in order
+    # Attribution comes from a run on the issue base commit, never from where the test lives.
+    assert 'git worktree add --detach <temp-dir> <issue-base-sha>' in order
+    assert 'Never check the base commit out in the issue worktree' in order
+    assert 'Your change broke them, wherever the test file lives' in order
+    assert '`pre-existing-gate-failure`' in order and '"baseline": {' in order
+    for text in (implementer, modifier):
+        repair = section(text, 'Gate repair assignment')
+        assert 'Never edit product code for the gate' in repair
+        assert 'Never delete, skip, or loosen an assertion' in repair
+        assert 'Do not attempt a second repair' in repair
     # Merge-gate suites are not run per attempt.
     assert '`.maestro/merge-gate.json`) run once at merge' in order
     assert 'the full test suite when it fits the attempt deadline' not in implementer

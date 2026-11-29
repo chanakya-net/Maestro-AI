@@ -539,6 +539,7 @@ Emit parseable one-line status messages:
 - live agent start: `STATUS|type=agent-start|issue=<n>|role=<sub-coord|complexity|impl|review|modify>|agent=<name>|model=<model>`
 - managed provider exit: `STATUS|type=provider-exit|issue=<n>|role=<sub-coord|complexity|impl|review|modify>|agent=<name>|model=<model>|return_code=<n>` — process observation only
 - validated handoff: `STATUS|type=dispatch-complete|issue=<n>|role=<role>|status=completed|result_file=<path>|run_id=<run>|attempt_id=<attempt>` — managed terminal decision; use the bound outcome journal
+- pre-existing gate failure: `STATUS|type=gate-block|issue=<n>|action=<wait-owner|repair|blocked>|units=<n>|candidate=<sha>[|waiting_for=<issues>][|resume=<command>]`
 - sub-coordinator complete: `STATUS|type=sub-coord-complete|issue=<n>|outcome=<completed|failed-review|merge_failed|blocked>|report_file=<path>|commit_sha=<sha-or-none>`
 - merge start: `STATUS|type=merge-start|issue=<n>|branch=<issue_branch>|target=<feature_branch>`
 - merge complete: `STATUS|type=merge-complete|issue=<n>|merge_sha=<sha>|pushed=<true|false>`

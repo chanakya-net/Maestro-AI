@@ -101,6 +101,35 @@ Before any worktree bootstrap, routing, worker spawn, merge attempt, or report w
 5. For a dead worker without a valid artifact, run `ai-skills issue failure-action` and follow its returned action.
 6. Reuse the saved worktree and branch via `git prepare-issue`; never reset dirty or progressed work.
 
+## Gate Resume Mode
+
+If `GATE_RESUME_MODE` is present in your context, the control plane is resuming an issue that was blocked on `pre-existing-gate-failure`. A required check failed on the preserved candidate `GATE_CANDIDATE_SHA` and also failed on the base commit. Finished phases stay valid: never rerun complexity, plan, implementation, or a completed review cycle, and never discard the candidate.
+
+Reuse the saved worktree and branch via `git prepare-issue`, read `sub-state.json`, and emit `STATUS|type=sub-resume|state_file=$RUN_WITH_IT_ISSUE_DIR/sub-state.json|cycles_used=<n>|non_approval_count=<n>`. The blocked role is the `impl` or `modify` attempt that reported the gate failure; keep its saved cycle. Then follow the row for your mode:
+
+| `GATE_RESUME_MODE` | What changed | Do |
+|---|---|---|
+| `repair` | Nothing. No unfinished issue owns the failing units. | Dispatch one ordinary attempt of the blocked role in the saved cycle, with the Gate Repair block below in its context. |
+| `wait-owner` | An issue listed in `GATE_OWNING_ISSUES` has completed since the block. | Merge the current shared-branch head into the issue branch in the issue worktree. On a conflict, report `blocked` with the conflicting files. Then dispatch one ordinary attempt of the blocked role in the saved cycle, without the Gate Repair block. |
+| `manual` | A person states the failing check was fixed outside this issue. | If the shared-branch head has commits the issue branch lacks, proceed as for `wait-owner`. Otherwise dispatch a Verification-only retry of `GATE_CANDIDATE_SHA` with the complete required-check list. |
+
+Gate Repair block, added to the worker context for `repair` only:
+
+```text
+GATE_REPAIR=1
+GATE_COMMAND=<GATE_COMMAND>
+GATE_FAILING_UNITS=<GATE_FAILING_UNITS>
+GATE_REPAIR_FILES=<GATE_REPAIR_FILES>
+```
+
+The re-dispatched attempt keeps every input of the blocked attempt: the same review instructions and comment IDs for a modifier, the same `issue_base_sha`, and the complete required-check list. Work the blocked attempt already committed stays; the worker closes it from the existing commits. A repair adds its own commit, limited to `GATE_REPAIR_FILES`.
+
+Outcomes:
+
+- **Validated success.** Continue the normal flow from that role's success: review, further cycles, merge. The reviewer sees the repair commit in the review range like any other change; tell it which commit is the gate repair.
+- **The same check fails again.** Apply the Gate Baseline Rule and report `blocked` with `pre-existing-gate-failure` and the fresh `gate_failure`. Do not dispatch a second repair; the control plane owns that budget.
+- **Anything else.** Use the ordinary outcome rules for that role.
+
 ## Native Worker Configuration
 
 Generate each validated attempt-specific `worker.json` via `ai-skills issue worker-config` (which picks the next attempt number, maps `role` to its prompt file, computes absolute attempt paths, applies default timeouts, and validates the schema):
@@ -410,26 +439,26 @@ ai-skills issue review-gate --repo-root "$ISSUE_WORKTREE_PATH" --base-sha "$ISSU
 Pass `--tests-passed` **only** when the implementer's report contains a test command and a clearly passing result (absent, partial, timeout, or skipped output does not qualify). If `decision="skip"`, emit `STATUS|type=review-skipped|reason=trivial-change|files=<n>|lines=<n>`, set `review_skipped=true` via `ai-skills issue state set`, proceed straight to normal merge (Appendix C2) and `ai-skills issue report`. Otherwise continue to step 1.
 
 1. Before assembling the reviewer payload, check the implementing or modifying agent's reported verification results:
-   - If verification **actively failed** (tests ran and produced failures), first **attribute the failure** using the Out-of-Scope Gate Rule below. A failure attributable to this issue's own scope terminates the issue as `failed-review` with reason `failed-verification`, and **no reviewer is spawned**.
+   - If verification **actively failed** (tests ran and produced failures), first **attribute the failure** using the Gate Baseline Rule below. A failure this issue caused terminates the issue as `failed-review` with reason `failed-verification`, and **no reviewer is spawned**.
    - If verification results are **absent or incomplete**, spawn the reviewer anyway. Include whatever partial verification evidence is available and note the gap.
 
-**Out-of-Scope Gate Rule (required before reporting `failed-verification`)**
+**Gate Baseline Rule (required before reporting `failed-verification`)**
 
-Repo-global gates — aggregate coverage thresholds, whole-solution lint, full-suite runs — fail on code the issue does not own. When an issue is one of several slices that together satisfy such a gate, every slice fails it alone, and reporting each as `failed-review` terminates all of them: the work is sound but nothing merges, and every downstream issue is stranded. Attribute before you terminate.
+A required check can fail for reasons this issue did not cause: an aggregate coverage threshold shared by several slices, a whole-solution lint, a flaky browser harness. Reporting that as `failed-review` discards sound work. But the location of the failing test does not show who caused it: a test outside `ownership_scope` can exercise code this issue changed. Decide from the worker's baseline run, which executes the failing units on the issue base commit, never from file paths or the exit code alone.
 
-Attribution is required whenever a failing verification command covers paths outside the issue's `ownership_scope`. Decide from the failing units named in the command's own output — failing test names, projects, files, or threshold rows — never from the exit code alone:
+Read the worker's typed report. Its `gate_failure.baseline.result` is the evidence:
 
-| Failing units | Verdict |
+| Baseline evidence in the worker report | Verdict |
 |---|---|
-| Any lie inside `ownership_scope` | This issue's failure. Terminate as `failed-review`, reason `failed-verification`. |
-| All lie outside `ownership_scope`, and every scoped verification command passed | **Not** this issue's failure. Terminate as `blocked` with `blocking_reasons=["out-of-scope-gate-failure"]`. |
-| Attribution is unclear from the output | Treat as this issue's failure — fail closed. |
+| Failing units pass at the base commit | This issue's regression, wherever the test lives. Terminate as `failed-review`, reason `failed-verification`. |
+| Failing units fail the same way at the base commit (`result="fails"`) | **Not** this issue's failure. Terminate as `blocked` with `blocking_reasons=["pre-existing-gate-failure"]`. |
+| No baseline run, or it was inconclusive | Treat as this issue's failure. Fail closed. |
 
-For the `blocked` verdict, also write into the compact report:
-- `"gate_failure": {"command": "<exact gate command>", "out_of_scope_units": ["<unit>", ...], "owning_issues": [<issue numbers, when known>]}`
-- a summary that states the scoped work passed, names the gate, and names the out-of-scope units holding it down
+For the `blocked` verdict, copy the worker's `gate_failure` object to a file and pass it with `--gate-failure-file`. `ai-skills issue report` rejects this blocking reason without it. The object carries `command`, `failing_units`, `unit_files`, `candidate_sha`, `baseline` (`sha`, `result`, `evidence`) and `owning_issues`. Fill `owning_issues` from the run's issue list when the worker left it empty and the owner is known. State in the summary that the scoped work passed, name the check, and name the failing units.
 
-Emit `STATUS|type=gate-attribution|issue=<n>|command=<gate>|verdict=<in-scope|out-of-scope|unclear>|units=<count>`. Never mark a repo-global gate as passing when it did not pass, and never merge on this path — `blocked` reports the honest outcome and keeps the failure attributable to the issues that actually own it.
+Emit `STATUS|type=gate-attribution|issue=<n>|command=<gate>|verdict=<regression|pre-existing|unclear>|units=<count>`. Never mark a check as passing when it did not pass, and never merge on this path.
+
+You do not decide what happens next. The control plane reads the report and either waits for an unfinished owning issue, re-dispatches you once in Gate Resume Mode to repair the named test files, or leaves the issue blocked for a manual `ai-skills state resume-gate-block`. Leave the worktree, the candidate commit and `sub-state.json` exactly as they are.
 
 2. Assemble a reviewer payload file in this order:
    - The full slice requirements — complete issue body including title, description, requirements, and acceptance criteria
@@ -491,8 +520,8 @@ When `next-step` returns `action="merge"` (including nitpick-only `approve` — 
 
      Immediately record the attempt via `ai-skills issue state record-attempt --issue-dir "$RUN_WITH_IT_ISSUE_DIR" --state-file "$MODIFY_STATE_FILE" --route-file route.json --phase modify`. Monitor `MODIFY_STATE_FILE` through dispatcher finalization.
 3. **Post-dispatch modifier outcomes** use one path for capture and file publication. Select the first matching branch using the finalized dispatcher outcome and its validated artifacts. The process state alone does not classify the result.
-   - **Typed `blocked` outcome**. Publish the compact issue report with `outcome="blocked"` and preserve the original blocker and smallest next action in the summary and `blocking_reasons`. In state, preserve the saved cycle and review range. End this path immediately before any commit or passing-verification checks. It never advances the review cycle. Do not retry or merge, and do not enter `failed-review` or Worker Artifact Recovery.
-   - **Typed `failed` outcome**. Preserve the report and evidence. For failed verification, apply the Out-of-Scope Gate Rule before reporting `failed-review` with reason `failed-verification`. Follow the existing Verification-only retries rules for a failed admitted `verify_existing` attempt. Do not advance the cycle or send a validated typed failure to artifact recovery solely for lacking passing verification.
+   - **Typed `blocked` outcome**. Publish the compact issue report with `outcome="blocked"` and preserve the original blocker and smallest next action in the summary and `blocking_reasons`. When the worker's reason is `pre-existing-gate-failure`, apply the Gate Baseline Rule: keep that reason only with a `gate_failure` object whose baseline `result` is `fails`, and pass it with `--gate-failure-file`. In state, preserve the saved cycle and review range. End this path immediately before any commit or passing-verification checks. It never advances the review cycle. Do not retry or merge, and do not enter `failed-review` or Worker Artifact Recovery.
+   - **Typed `failed` outcome**. Preserve the report and evidence. For failed verification, apply the Gate Baseline Rule before reporting `failed-review` with reason `failed-verification`. Follow the existing Verification-only retries rules for a failed admitted `verify_existing` attempt. Do not advance the cycle or send a validated typed failure to artifact recovery solely for lacking passing verification.
    - **Actual handoff failure**. Apply the Worker Artifact Recovery Contract for missing or invalid artifacts or the dispatcher reason `artifact-recovery-required`. Keep retries in the saved cycle and pass the failed state path, expected result path, reviewer instructions path, available recovery patch/status paths, and same-worktree salvage instructions to the next modifier.
    - **Verified no-op**. Accept dispatcher-validated success with `no_op=true`, `commit_sha=NONE` and `verification.passed=true` when the assigned worktree is still at the saved reviewed head. A captured no-op also requires `verification.commit_sha` equal to that reviewed SHA. A file-published no-op may omit that field. Keep the saved `REVIEW_HEAD_SHA` and leave `MODIFY_COMMIT_SHA` unchanged.
    - **Committed or preserved success**. Check passing verification and confirm the assigned Git worktree and branch. For ordinary committed success, use the validated modifier commit. For a dispatcher-validated `verify_existing` success, use the preserved commit under that contract. Store that concrete SHA as `MODIFY_COMMIT_SHA` and set `REVIEW_HEAD_SHA=MODIFY_COMMIT_SHA`. An actual verification failure or missing required commit follows the existing failure rules without advancing.
@@ -553,7 +582,7 @@ The dispatcher owns `.state.json` and writes managed `.done` only after report v
 When reaching any terminal state (`completed`, `failed-review`, `merge_failed`, `blocked`), write `$SUB_COORD_REPORT_FILE` (fallback `$RUN_WITH_IT_ISSUE_DIR/report.json`) via:
 
 ```text
-ai-skills issue report --issue-dir "$RUN_WITH_IT_ISSUE_DIR" --outcome <outcome> --summary-file summary.txt [--merge-result-file merge.json] [--verification-file verification.json] [--token-usage-file token-usage.json] [--blocking-reason <reason>] [--report-file "$SUB_COORD_REPORT_FILE"]
+ai-skills issue report --issue-dir "$RUN_WITH_IT_ISSUE_DIR" --outcome <outcome> --summary-file summary.txt [--merge-result-file merge.json] [--verification-file verification.json] [--token-usage-file token-usage.json] [--blocking-reason <reason>] [--gate-failure-file gate-failure.json] [--report-file "$SUB_COORD_REPORT_FILE"]
 ```
 
 `issue report` assembles `files_modified` (via `--numstat`), `model_usage` (from persisted routes), `verification` (from `--verification-file`, `sub-state.json`, merge output, or latest worker result), `token_usage` (from `--token-usage-file`, `sub-state.json`, or worker telemetry/results — pass `--token-usage-file` or persist `token_usage` in `sub-state.json` whenever numeric token counts are available), `review_summary`, `branches`, and `merge` (mapping `merge-issue` output), validates via `ai-skills artifact` (`terminal_report_reason`), and writes atomically:

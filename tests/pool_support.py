@@ -21,6 +21,9 @@ class FakePoolDriver:
         return WorkerResult('running',0,Path(config.state_file))
     def adopt(self,path):
         item=self.workers[str(path)];config=item['config'];outcome=item['outcome']
+        # A dict outcome is a complete report, for outcomes that carry extra evidence.
+        report=outcome if isinstance(outcome,dict) else None
+        if report is not None: outcome=report['outcome']
         if item['ticks']:
             item['ticks']-=1
             return WorkerResult('running',0,Path(path))
@@ -29,7 +32,7 @@ class FakePoolDriver:
             if outcome in ('crash','compaction'):
                 write_json_atomic(Path(config.agent_run.issue_dir)/'sub-state.json',{'phase':'impl','in_flight_agents':[], 'compaction_requested':outcome=='compaction'})
             else:
-                write_json_atomic(Path(config.agent_run.result_file),{'outcome':outcome,'summary':'fixture '+outcome,'verification':{'passed':outcome=='completed'},'blocking_reasons':['fixture blocker'] if outcome=='blocked' else []})
+                write_json_atomic(Path(config.agent_run.result_file),report or {'outcome':outcome,'summary':'fixture '+outcome,'verification':{'passed':outcome=='completed'},'blocking_reasons':['fixture blocker'] if outcome=='blocked' else []})
             write_json_atomic(Path(path),{'state':'failed' if outcome in ('crash','compaction') else 'completed','return_code':1 if outcome in ('crash','compaction') else 0})
         if outcome not in ('crash','compaction'):
             from ai_skills.outcomes import pending_outcome, outcome_path, role_artifact_paths

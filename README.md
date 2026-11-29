@@ -243,6 +243,14 @@ flowchart TD
 4. Accepted work goes through verified Git integration. Merge failures enter merge recovery; only completed dependencies unblock further work. The pool persists terminal reports and applies authorized GitHub progress updates.
 5. The main orchestrator watches the pool, reads the final state, and prepares the final ledger and PR. A drained pool can still have blocked or unreachable issues, which must be reported.
 
+**Required checks that already fail.** When a required check fails on an issue, the worker reruns the failing tests on the issue's base commit. If they pass there, the issue caused the failure and is reported as `failed-review`, wherever the test file lives. If they fail there too, the issue is not at fault: it keeps its commit and is reported as `pre-existing-gate-failure`. The pool then waits for an unfinished issue that owns the failing tests, or re-dispatches the issue once to repair those test files (never product code, never a weakened assertion). If that is not enough, the issue shows as `blocked(gate)` and resumes with its commit intact once the check is fixed:
+
+```bash
+ai-skills state resume-gate-block --state-file .run-with-it/main-state.json --issue <n>
+```
+
+Set `execution_plan.gate_repair_attempts` to `0` in the main state to turn the automatic repair off.
+
 </details>
 
 <details>
