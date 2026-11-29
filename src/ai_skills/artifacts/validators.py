@@ -7,7 +7,7 @@ import json
 import os
 import re
 import subprocess
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from ai_skills import verification
@@ -493,6 +493,14 @@ def _text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _repo_relative(path: str) -> bool:
+    """Judge the path the same way on every host: the report may come from another platform,
+    and `os.path.isabs('/x')` is false on Windows from Python 3.13."""
+    if path.startswith(('/', '\\')) or PureWindowsPath(path).drive:
+        return False
+    return '..' not in path.replace('\\', '/').split('/')
+
+
 def gate_failure_reason(payload: object) -> str:
     """A pre-existing gate block is resumable only with complete baseline evidence.
 
@@ -510,7 +518,7 @@ def gate_failure_reason(payload: object) -> str:
         items = gate.get(key)
         if not isinstance(items, list) or (required and not items) or any(not _text(item) for item in items):
             return 'invalid-gate-failure-evidence'
-    if any(os.path.isabs(item) or '..' in Path(item).parts for item in gate['unit_files']):
+    if any(not _repo_relative(item) for item in gate['unit_files']):
         return 'invalid-gate-failure-unit-files'
     baseline = gate.get('baseline')
     if not isinstance(baseline, dict) or not _text(baseline.get('sha')) or not _text(baseline.get('evidence')):
