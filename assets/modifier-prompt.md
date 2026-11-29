@@ -114,9 +114,36 @@ Follow one order and run each required check once:
 **A long required check fails on one or two tests.** Do not rerun the whole check straight away:
 
 - First run only the failing tests in isolation and keep the failure output.
-- If they fail in isolation, it is a real defect: follow step 4, or the out-of-scope rule when the failure is outside your change.
+- If they fail in isolation and your change plausibly caused it, it is a real defect: follow step 4. Otherwise run the **baseline check** below.
 - If they pass in isolation, treat it as a likely flake and rerun the exact required command **once**. An isolated pass never satisfies the required check itself. When the rerun passes, record both the first failure and the passing rerun in that check's evidence.
-- If the rerun fails again, stop. Publish a typed `failed` report (or `blocked` when the failing tests are outside your change) with both outputs. Do not run the check a third time.
+- If the rerun fails again, stop and run the **baseline check** below. Do not run the check a third time.
+
+**Baseline check: did the failure exist before your change?** Where a failing test lives does not answer this. A test outside your files can exercise code you changed, and a test inside them can fail for an unrelated harness fault. Only a run without your change answers it.
+
+1. Create a throwaway worktree of the issue base commit, outside the issue worktree: `git worktree add --detach <temp-dir> <issue-base-sha>`, where the issue base commit is `ISSUE_BASE_SHA` for an implementer and `REVIEW_BASE_SHA` for a modifier. Prepare its dependencies the way the repository documents.
+2. Run only the failing tests there, once, using the narrowest filter of the same required command. Keep the output.
+3. Remove it with `git worktree remove --force <temp-dir>`. Never check the base commit out in the issue worktree.
+
+| Failing tests at the base commit | Meaning | Report |
+|---|---|---|
+| Pass | Your change broke them, wherever the test file lives | Fix it under step 4, or publish typed `failed` with reason `required-verification-failed` |
+| Fail the same way | The failure predates your change | Publish typed `blocked` with reason `pre-existing-gate-failure` and the `gate_failure` object below |
+| Could not be run, or a different result on each run | Unknown | Publish typed `failed`; say in the summary why the baseline is missing |
+
+For `pre-existing-gate-failure`, keep your commit and add this object to the typed report so the coordinator can act on it:
+
+```text
+"gate_failure": {
+  "command": "<exact required check that failed>",
+  "failing_units": ["<failing test name>"],
+  "unit_files": ["<repo-relative test or harness file that would need the repair>"],
+  "candidate_sha": "<your committed HEAD, full SHA>",
+  "baseline": {"sha": "<issue base commit, full SHA>", "result": "fails", "evidence": "<the baseline command and its failing output line>"},
+  "owning_issues": [<issue numbers that own those files, when known>]
+}
+```
+
+`unit_files` lists test and harness files only, never product code. Leave it empty when no test or harness edit could make the check pass, such as an aggregate coverage threshold.
 
 ## Path-Scoped Verification
 
@@ -179,6 +206,18 @@ The modifier worker is responsible for checking in its own completed review fixe
 
 Before making the mandatory handoff commit, verify the target:
 Use the assigned issue worktree as the explicit working directory for Git. Compare `git rev-parse --show-toplevel` and `git branch --show-current` with the supplied root/issue branch; stop on mismatch. Only the assigned check-in owner may stage scoped files, commit, then record `git rev-parse HEAD` and `git show --name-only --pretty=format: HEAD`. Never commit in the shared checkout.
+
+## Gate repair assignment
+
+If the context contains a `GATE_REPAIR=1` block, a required check already fails without this issue's change and you are assigned to repair it. This overrides the scope limits above for the listed files only.
+
+- First run `GATE_COMMAND` once at `HEAD`. If it passes, the failure is gone: change nothing for the gate and continue with the rest of the assignment.
+- If it fails, repair only the files in `GATE_REPAIR_FILES`. They are test and harness files. Never edit product code for the gate, and never touch a test file that is not listed.
+- Make the test reliable; do not make it weaker. Never delete, skip, or loosen an assertion, raise a timeout to hide a hang, or add a retry around a real failure. Fix the cause: a race, a leaked resource, an ordering assumption.
+- Commit the repair separately from any other change, with a message that names the failing test.
+- Then run every required check once on the new `HEAD`, as in **Verification Order**. If `GATE_COMMAND` still fails, publish typed `blocked` with reason `pre-existing-gate-failure` and a fresh `gate_failure` object. Do not attempt a second repair.
+
+Without a `GATE_REPAIR=1` block, the files of a failing check you do not own stay out of scope.
 
 ## Verification-only assignment
 

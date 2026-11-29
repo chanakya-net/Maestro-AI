@@ -7,7 +7,7 @@ import json
 import os
 import re
 import subprocess
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from ai_skills import verification
@@ -486,6 +486,51 @@ class ArtifactDecision:
     canonical_commit: str | None = None
 
 
+GATE_BLOCK_REASON = 'pre-existing-gate-failure'
+
+
+def _text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _repo_relative(path: str) -> bool:
+    """Judge the path the same way on every host: the report may come from another platform,
+    and `os.path.isabs('/x')` is false on Windows from Python 3.13."""
+    if path.startswith(('/', '\\')) or PureWindowsPath(path).drive:
+        return False
+    return '..' not in path.replace('\\', '/').split('/')
+
+
+def gate_failure_reason(payload: object) -> str:
+    """A pre-existing gate block is resumable only with complete baseline evidence.
+
+    The block claims the gate fails without this issue's change. The runtime
+    resumes and repairs from this record, so a report that names the reason but
+    not the command, the failing units, the preserved candidate and the failing
+    baseline run cannot be acted on. `unit_files` may be empty: that says no
+    test or harness edit could make the check pass, so no repair is attempted."""
+    gate = payload.get('gate_failure') if isinstance(payload, dict) else None
+    if not isinstance(gate, dict):
+        return 'missing-gate-failure-evidence'
+    if not _text(gate.get('command')) or not _text(gate.get('candidate_sha')):
+        return 'invalid-gate-failure-evidence'
+    for key, required in (('failing_units', True), ('unit_files', False)):
+        items = gate.get(key)
+        if not isinstance(items, list) or (required and not items) or any(not _text(item) for item in items):
+            return 'invalid-gate-failure-evidence'
+    if any(not _repo_relative(item) for item in gate['unit_files']):
+        return 'invalid-gate-failure-unit-files'
+    baseline = gate.get('baseline')
+    if not isinstance(baseline, dict) or not _text(baseline.get('sha')) or not _text(baseline.get('evidence')):
+        return 'missing-gate-failure-baseline'
+    if baseline.get('result') != 'fails':
+        return 'gate-failure-baseline-did-not-fail'
+    owners = gate.get('owning_issues', [])
+    if not isinstance(owners, list) or any(type(item) is not int for item in owners):
+        return 'invalid-gate-failure-evidence'
+    return ''
+
+
 def terminal_report_reason(role: str, payload: object) -> str:
     """A negative issue outcome can still be a complete coordinator handoff."""
     outcomes = ({'completed', 'blocked', 'failed-merge'} if role == 'merge-recovery'
@@ -502,6 +547,10 @@ def terminal_report_reason(role: str, payload: object) -> str:
         return 'invalid-terminal-report-blocking-reasons'
     if outcome == 'blocked' and not reasons:
         return 'missing-terminal-report-blocking-reasons'
+    if role == 'sub-coord' and GATE_BLOCK_REASON in reasons:
+        if outcome != 'blocked':
+            return 'gate-failure-requires-blocked-outcome'
+        return gate_failure_reason(payload)
     return ''
 
 

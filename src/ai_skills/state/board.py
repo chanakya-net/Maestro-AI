@@ -23,6 +23,7 @@ from ai_skills.state.io import (
     unique,
 )
 from ai_skills.state.concurrency import completed_issue_numbers, issue_dependencies_completed
+from ai_skills.state.gate_ops import GATE_RESUME_MODES, is_resumable_gate_block, resume_gate_block_command
 from ai_skills.state.pool_ops import (
     active_pool_entries,
     admission_deferrals,
@@ -54,7 +55,7 @@ def issue_stage(entry: dict[str, Any], completed: set[int]) -> str:
     if status == "merge_recovery":
         return "merge-recovery"
     if status == "blocked":
-        return "blocked"
+        return "blocked(gate)" if is_resumable_gate_block(entry) else "blocked"
     if status == "pending":
         if not issue_dependencies_completed(entry, completed):
             pending = [str(dep) for dep in entry.get("deps", []) if int(dep) not in completed]
@@ -281,6 +282,14 @@ def build_parser() -> argparse.ArgumentParser:
     requeue.add_argument("--issue", required=True)
     requeue.add_argument("--reason", default="")
     requeue.set_defaults(func=requeue_issue)
+
+    gate_resume = subparsers.add_parser("resume-gate-block",
+        help="Resume an issue blocked on a pre-existing gate failure, keeping its candidate commit.")
+    add_state_file(gate_resume)
+    gate_resume.add_argument("--issue", required=True)
+    gate_resume.add_argument("--mode", choices=[mode for mode in GATE_RESUME_MODES if mode != "wait-owner"], default="manual",
+        help="manual: the failing check was fixed elsewhere, verify the candidate again. repair: let one worker repair the named test files.")
+    gate_resume.set_defaults(func=resume_gate_block_command)
 
     quarantine_markers = subparsers.add_parser("quarantine-sub-coord-markers")
     quarantine_markers.add_argument("--issue-dir", required=True)
